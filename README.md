@@ -1,111 +1,174 @@
-# AlarmNest——Smart Nested Alarms for Easier Time Management
+<div align="center">
 
-Do you often struggle to wake up on time or feel overwhelmed by scattered reminders throughout the day? What if your alarm clock could 
-do more than just wake you up—what if it could help you plan your day, stay organized, and even motivate you? This project reimagines the 
-alarm clock as a smarter, friendlier assistant. With features like nested alarms, fun wake-up challenges, location-based reminders, and 
-personalized suggestions, AlarmNest is designed to make time management easier and mornings more enjoyable.
+# AlarmNest
 
-This project is a course project of CUHK CSCI3310 - Mobile Computing & Application Development (2024-2025 R2), done by Group 20. 
+**Smart nested alarms for easier time management**
 
-## Build Instructions
+[English](README.md) · [中文](README.zh-CN.md)
 
-**Version of Android Studio:** Android Studio Meerkat | 2024.3.1 Patch 1
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.0.0-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
+[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material3-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
+[![Android](https://img.shields.io/badge/Android-API%2031%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com)
+[![Room](https://img.shields.io/badge/Room-2.6.1-FF6F00?style=flat-square)](https://developer.android.com/training/data-storage/room)
+[![Course](https://img.shields.io/badge/CUHK-CSCI3310%202024--2025%20R2-0033A0?style=flat-square)](https://www.cse.cuhk.edu.hk)
 
-1. Ensure the project includes `secrets.properties` and `local.defaults.properties` files, and that `MAPS_API_KEY` is correctly configured. Without these keys, Google Maps and Google Places functionalities may not work properly.
+[Overview](#overview) · [Features](#features) · [Getting started](#getting-started) · [Architecture](#architecture) · [Usage](#usage)
 
-2. The testing device used during development is **Medium Phone**, running **Android 16.0 ("Baklava")** on arm64 architecture, with support for Google Play services.
+</div>
 
-3. Open the project in Android Studio, wait for the Gradle synchronization to complete, and then build the project via Android Studio.
+AlarmNest reimagines the alarm clock as a friendlier planning assistant: nested main/sub-alarms, harder-to-dismiss wake-up challenges, and a Room-backed schedule that still fires after the app is closed.
 
-4. Finally, run the application on an emulator or a physical device that meets the specifications above.
+This repository is the Group 20 course project for **CUHK CSCI3310 — Mobile Computing & Application Development (2024–2025 R2)**.
 
-## Permission Requirements
+> [!NOTE]
+> The current snapshot focuses on the alarm core (CRUD, exact scheduling, notifications), Room persistence (including the nested-alarm schema), runtime permissions, and a 20-step walking challenge. Location, LLM recommendation, and custom ringtone flows described in the [Phase II report](./AlarmNest%20-%20CSCI3310%20Project%20Phase%20II%20Report.pdf) are designed in the data model but are not wired in this tree.
 
-AlarmNest requires the following Android permissions, declared in the manifest:
-  - `SCHEDULE_EXACT_ALARM` for Precise alarm scheduling
-  - `POST_NOTIFICATIONS` for Display notifications
-  - `READ_EXTERNAL_STORAGE` and `WRITE_EXTERNAL_STORAGE` for Read/Write alarm backup data
-  - `MANAGE_EXTERNAL_STORAGE` for Full storage access
-  - `ACTIVITY_RECOGNITION` for Step detection sensor access
+## Overview
 
-The AlarmPermission object handles runtime permission requests with user-friendly dialogs. The permission dialog is displayed when storage permissions are denied.
+Scattered reminders are easy to miss, and a single buzz is easy to snooze. AlarmNest treats time as a small plan rather than a single ring:
 
-## Layout Flow
+- A **main alarm** is the event you care about (for example, leaving home at 8:00).
+- **Sub-alarms** are offset from that event (for example, −30 min pack bag, −10 min lock the door) and stay attached when the main time changes.
+- When an alarm fires, the system `AlarmManager` still delivers it even if the UI process is gone; a `BroadcastReceiver` shows a high-priority notification.
+- Optional **walk-to-dismiss** uses `TYPE_STEP_DETECTOR` so you have to take 20 steps before the challenge completes.
 
-<img width="1587" height="2245" alt="提取自AlarmNest - CSCI3310 Project Phase II Report" src="https://github.com/user-attachments/assets/3e6c796a-4be5-400d-a02b-bc06bd210a98" />
+```mermaid
+flowchart LR
+  UI["Compose UI<br/>MainActivity"] --> Facade["AlarmDatabaseFacade"]
+  Facade --> Repo["AlarmRepository"]
+  Repo --> Room[("Room / SQLite<br/>alarms + sub_alarms")]
+  UI --> Perm["AlarmPermission"]
+  UI --> AM["AlarmManager<br/>setAlarmClock"]
+  AM --> Rx["AlarmReceiver"]
+  Rx --> N["Notification"]
+  UI --> Step["StepSensor"]
+```
 
-### A. Permission Management
+## Features
 
-**Only when AlarmNest is launched for the first time on a device**, a series of dialogs will guide the user through the necessary authorization steps. 
+- **Alarm list with CRUD** — add, edit, enable/disable, and delete alarms from a Compose screen.
+- **Repeat rules** — once, daily, weekdays, weekends, weekly, monthly, yearly, or custom weekdays.
+- **Exact scheduling** — `AlarmManager.setAlarmClock` plus `PendingIntent` to `AlarmReceiver`.
+- **High-priority notifications** — dedicated channel, vibration, Do-Not-Disturb bypass where allowed.
+- **Room persistence** — WAL journal, foreign keys, indexes, maintenance, and file backup helpers.
+- **Nested-alarm schema** — `SubAlarm` rows store a minute offset from a parent alarm (`ON DELETE CASCADE`).
+- **Walk challenge** — on-screen remaining-step counter targeting 20 steps.
+- **Guided permissions** — exact alarm, notifications (API 33+), and storage, with a fallback settings dialog.
 
-Users will be prompted to enable four essential permissions: `Exact Alarm`, `Activity Recognition`, `Notification`, and `Storage`. After enabling these, Alarmnest needs to be restarted for the permissions to take effect. Subsequent launches of AlarmNest will not display the same permission request dialogs, allowing users to set alarms normally.
+Dismiss modes (`NO_ALARM`, `TEXT_ALARM`, `WALK_ALARM`, `CHECKLIST_ALARM`) and trigger types (`TIME`, `LOCATION`) are stored on each alarm. The UI currently lets you pick a dismiss type; the live challenge in this snapshot is the step counter.
 
-### B. Clock Setting
+## Getting started
 
-AlarmNest starts with a `ClockListScreen`, which displays a series of nested alarms integrated in the form of main alarms and sub-alarms. By clicking different components of the alarm card, a dialog will pop up to **allow detailed settings**, such as changing the time, adding descriptions, setting repeat modes, specifying triggering methods, and more.
+### Requirements
 
-The floating add button located at the bottom right corner allows users to **add either a `time alarm` or a `location alarm`**. When selecting to add a `time alarm`, a time picker dialog appears, where users can pick a time and add a new alarm. When selecting to add a `location alarm`, the app navigates to a new screen where users can set the location and trigger radius. The newly added time or location alarm will be displayed in the `ClockListScreen`.
+| Item | Version / note |
+| --- | --- |
+| Android Studio | Meerkat \| 2024.3.1 Patch 1 or newer |
+| JDK | 11 (`jvmTarget` / `sourceCompatibility`) |
+| Gradle | 8.10.2 (wrapper) |
+| Android Gradle Plugin | 8.8.2 |
+| minSdk / targetSdk / compileSdk | 31 / 33 / 35 |
+| Device | Physical device or emulator with Google Play; step detector is optional |
 
-### C. Alarm Triggering
+The development target used in the course was a **Medium Phone** emulator on **Android 16 ("Baklava")**, arm64, with Google Play.
 
-When the alarm's time or location meets the triggering conditions, **alarm music** will play, and **a series of notifications** will be sent to prompt the user to return to the `AlarmNest` app to turn off the alarm. It is worth noting that **even if the app is closed, the alarm will still ring when triggered**.
+### Build and run
 
-By clicking the notification or opening the app, users will be directed to the `Alarm Triggering Screen`. Users will navigate to the corresponding alarm mode that has been set, such as a walking alarm requiring the user to walk 20 steps or a typing alarm requiring the user to correctly type a specific sentence. **The alarm sound will not stop until the task is completed and the button is pressed**.
+1. Clone the repository and open it in Android Studio:
 
-After completing the alarm task, users will be directed to the `Alarm Off Screen`. This screen will close and return to the Clock List Screen either after the button is clicked or after waiting for 3 seconds.
+   ```bash
+   git clone https://github.com/MayaCHEN-github/AlarmNest.git
+   ```
 
+2. Let Gradle sync (`gradle-8.10.2`, KSP `2.0.21-1.0.27`).
+3. Connect a device (or start an emulator) that meets `minSdk 31`.
+4. Run the `app` configuration.
 
-## Top 3 Most Interesting/Technically Challenging Features
+You can also assemble from the command line:
 
-### A. Main Alarm/Sub-Alarm Architecture
+```bash
+./gradlew :app:assembleDebug
+```
 
-This feature provides a unique approach to time management by offering a main alarm/sub alarm architecture based on **time differences**. It can dynamically reset subalarms based on main alarms' change, optimizing time management efficiency. 
+> [!IMPORTANT]
+> First launch requests **exact alarm**, **notifications**, and **storage** (including All files access on Android 11+). Grant them, then return to the app. Exact alarms will not be scheduled until `canScheduleExactAlarms()` is true.
 
-The technical challenges involve designing an architecture that can dynamically adjust alarms based on event dependencies, ensuring seamless integration and accurate time management. The design of the database structure, correct and timely synchronization between the frontend and backend, and data preservation and recovery when the app is interrupted or exited are all issues that need careful consideration. This approach enhances the app's functionality by providing users with efficient and reliable alarm settings tailored to their schedules.
+> [!WARNING]
+> After a device reboot, `PendingIntent` alarms are cleared by the system. Open AlarmNest once so schedules can be restored.
 
-### B. Triggering Alarms Outside the App
+## Project structure
 
-As a core functionality of an alarm app, triggering alarm sounds is both essential and technically challenging. AlarmNest utilizes the system's `AlarmManager` to set precise alarms and employs **`PendingIntent`** for inter-process communication, sending alarm-trigger events to `AlarmReceiver`. Note that whenever the phone restarts, the `PendingIntent` is cleared, so you need to reopen AlarmNest to restore the alarms. To prevent the system from sleeping, a **`WakeLock`** is used to wake up the CPU, while `AlarmService` operates as a foreground service to play alarm sounds.
+```text
+app/src/main/java/edu/cuhk/csci3310/csci3310project/
+├── MainActivity.kt              # Single-activity host, permission dialog, screen layout
+├── alarm/
+│   ├── AlarmManager.kt          # Next-trigger calculation + setAlarmClock
+│   ├── AlarmReceiver.kt         # BroadcastReceiver → notification
+│   ├── AlarmPermission.kt       # Runtime permission flow
+│   ├── Test.kt                  # Alarm list / editor Compose UI
+│   └── storage/
+│       ├── AlarmEntities.kt     # Alarm, SubAlarm, enums
+│       ├── AlarmDao.kt          # Room DAOs
+│       ├── AlarmDatabase.kt     # WAL, callbacks, backup / maintenance
+│       ├── AlarmRepository.kt   # Entity helpers
+│       └── AlarmDatabaseFacade.kt
+├── sensor/
+│   ├── StepSensor.kt            # TYPE_STEP_DETECTOR listener
+│   └── StepCounterUI.kt         # Remaining-step UI
+└── ui/theme/                    # Material 3 theme
+```
 
-This feature involves the integration of two Android component types—services and broadcast receivers—along with the need to efficiently schedule multi-threaded tasks, making its technical implementation highly complex.
+## Permissions
 
-### C. LLM Integration
+Declared in `AndroidManifest.xml`:
 
-Applying large language models to traditional applications to improve efficiency is an interesting topic. Here, I integrate **the `qwen2.5-72b` huggingface model** into the alarm app to generate personalized sub-alarm recommendations based on user habits, optimizing alarm times and note settings.
+| Permission | Why |
+| --- | --- |
+| `SCHEDULE_EXACT_ALARM` | Precise `AlarmManager` clocks |
+| `POST_NOTIFICATIONS` | Alarm notifications on Android 13+ |
+| `READ_EXTERNAL_STORAGE` / `WRITE_EXTERNAL_STORAGE` | Alarm backup files on older APIs |
+| `MANAGE_EXTERNAL_STORAGE` | Full-disk access on Android 11+ |
+| `ACTIVITY_RECOGNITION` | Step detector for the walk challenge |
 
-The technical challenges of this feature lie in designing suitable data structures and algorithms in prompts, as well as processing historical data to generate personalized suggestions. Transforming user behavior data into actionable recommendations enhances the app's intelligence and provides a more convenient alarm-setting experience through cutting-edge LLM technology.
+`android.hardware.sensor.stepdetector` is declared as **optional**, so the app still installs on devices without that sensor.
 
-## Features Brief Description
+## Usage
 
-### A. From the Perspective of Components Usage
+<div align="center">
+  <img width="800" alt="AlarmNest layout flow" src="https://github.com/user-attachments/assets/3e6c796a-4be5-400d-a02b-bc06bd210a98" />
+</div>
 
-1. AlarmNest is built using **single-Activity mode** and `Jetpack Compose` for UI construction, **simplifying lifecycle management**. Additionally, error handling and recovery mechanisms are provided wherever possible to enhance lifecycle management reliability.
-2. Internally, AlarmNest primarily uses `Navigation Receiver` to switch pages in a router-like manner across different screens. External requests, such as opening the settings panel, are handled using intents.
-3. A `PermissionManager` class has been created to unify permission management, including permissions for precise alarms, activity recognition, notifications, and storage. This ensures a **user-friendly permission request process**.
-4. The system's `AlarmReceiver` is used to set precise alarm times, with `PendingIntent` sending alarm-triggering events to the `AlarmReceiver`. Additionally, `AlarmService` is used as a foreground service to acquire a `WakeLock` to prevent sleep, play alarm music, and send notifications. **This ensures that even if the app is killed, the system's `AlarmManager` can still trigger alarms**.
-5. The app uses `Room Database` to establish a robust database and entity definitions, providing **convenient CRUD operations**. The WAL mode is enabled, and periodic database maintenance is performed for data cleanup, **optimizing performance**. KSP is utilized to make database operations more efficient and reliable.
-6. `Google Maps API` and `Google Places API` are integrated to enable **map-based location tracking and location retrieval** functionality. Meanwhile, `Google Play Service`s' `Geofencing API` is utilized to implement location-based alarm triggering through **geofencing**.
-7. For the walking alarm feature, the app can use `Android's Sensor API` to detect steps by listening to either the **`TYPE_STEP_DETECTOR`** sensor or the **`TYPE_ACCELEROMETER`** sensor.
+1. **Grant permissions** on first launch, then reopen the app if the system sent you to Settings.
+2. **Add an alarm** with the 添加闹钟 button and pick a time. New alarms default to a one-shot time trigger.
+3. **Edit** an existing card to change time, label, repeat rule, custom weekdays, and dismiss type; **toggle** to enable or disable; **delete** to remove it.
+4. **When time is reached**, `AlarmReceiver` posts a high-priority notification (`到设定的时间了！`) even if the activity is not in the foreground.
+5. **Walk challenge**: the top of the screen shows remaining steps (target 20). On a device with a step detector, walk until it reads **Well done!**
 
-8. Integration of `qwen2.5` network requests to optimize automatic time and note settings for alarms **using LLMs**.
+### Repeat types
 
-9. Use of the system's **`MediaStore Content Provider`** to upload audio files in suitable formats and sizes for setting custom alarm sounds.
-10. By using **`WorkManager`** to automatically execute tasks on background threads, the framework's intelligent scheduling of background tasks achieves the goal of **Battery Optimization**.
+| `RepeatType` | Behavior |
+| --- | --- |
+| `ONCE` | Fire at the next matching clock time; skip if already past |
+| `DAILY` | Every day |
+| `WEEKDAYS` / `WEEKENDS` | Monday–Friday / Saturday–Sunday |
+| `WEEKLY` / `CUSTOM` | Days encoded in `customDays` (for example `1,3,5`) |
+| `MONTHLY` / `YEARLY` | `dayOfMonth` / `month` + `dayOfMonth` |
 
-### B. From the Perspective of Unique Features
+## Tech stack
 
-1. Provides a simple **main alarm/sub-alarm architecture** based on "event time differences" to dynamically set alarms, optimizing time management efficiency. By leveraging event associations, it ensures no details are missed.
+- Kotlin 2.0 + Jetpack Compose (Material 3, dynamic color on Android 12+)
+- AndroidX Room 2.6.1 with KSP
+- `AlarmManager` / `AlarmClockInfo` + `BroadcastReceiver`
+- Android Sensor API (`TYPE_STEP_DETECTOR`)
+- Coroutines + `Flow` for live alarm lists
 
-2. Integrates Google Maps to offer location-based alarm triggers, providing **dynamic reminders** for events with uncertain timing.
+## Resources
 
-   > Although the geofencing feature is implemented in the app, in reality, the location alarm has a high risk of failing or not triggering in time. Therefore, location-based alarms are disabled by default.
+- [Phase II project report (PDF)](./AlarmNest%20-%20CSCI3310%20Project%20Phase%20II%20Report.pdf)
+- [Jetpack Compose](https://developer.android.com/compose)
+- [Schedule exact alarms](https://developer.android.com/develop/background-work/services/alarms/schedule)
+- [Room persistence library](https://developer.android.com/training/data-storage/room)
 
-3. Implements more complex and **harder-to-dismiss Wake-up Alarms,** requiring users to focus during responses, helping them prepare for upcoming tasks in better condition.
+## Author
 
-4. Integrates large language models to generate **personalized reminder suggestions** based on user habits and historical data. This offers lightweight intelligent Alarm Recommendations, reducing the time spent on manual input and alarm setup.
-
-5. Supports custom ringtone selection and integrates the system's media library, enabling more personalized alarm settings. Multiple wake-up verification methods can be configured, allowing users to **tailor reminder strategies to different scenarios**.
-
-## Contributors
-
-CHEN DANGGUI - Under the guidance of the instructor, all the aforementioned functionalities of this project, as well as the documentation, were completed independently by me as a one-person group (Group 20).
+**CHEN Danggui** ([@MayaCHEN-github](https://github.com/MayaCHEN-github)) — Group 20, CUHK CSCI3310 2024–2025 R2.
